@@ -9,7 +9,7 @@ param environmentName string
 @minLength(1)
 @maxLength(90)
 @description('Name of the resource group to use or create')
-param resourceGroupName string = 'rg-${environmentName}'
+param resourceGroupName string = 'rg-${uniqueString(environmentName)}'
 
 // Restricted locations to match list from
 // https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/responses?tabs=python-key#region-availability

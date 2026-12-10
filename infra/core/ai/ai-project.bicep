@@ -42,14 +42,27 @@ var hasStorageConnection = length(filter(additionalDependentResources, conn => c
 var hasAcrConnection = length(filter(additionalDependentResources, conn => conn.resource == 'registry')) > 0
 var hasSearchConnection = length(filter(additionalDependentResources, conn => conn.resource == 'azure_ai_search')) > 0
 var hasBingConnection = length(filter(additionalDependentResources, conn => conn.resource == 'bing_grounding')) > 0
-var hasBingCustomConnection = length(filter(additionalDependentResources, conn => conn.resource == 'bing_custom_grounding')) > 0
+var hasBingCustomConnection = length(filter(
+  additionalDependentResources,
+  conn => conn.resource == 'bing_custom_grounding'
+)) > 0
 
 // Extract connection names from ai.yaml for each resource type
-var storageConnectionName = hasStorageConnection ? filter(additionalDependentResources, conn => conn.resource == 'storage')[0].connectionName : ''
-var acrConnectionName = hasAcrConnection ? filter(additionalDependentResources, conn => conn.resource == 'registry')[0].connectionName : ''
-var searchConnectionName = hasSearchConnection ? filter(additionalDependentResources, conn => conn.resource == 'azure_ai_search')[0].connectionName : ''
-var bingConnectionName = hasBingConnection ? filter(additionalDependentResources, conn => conn.resource == 'bing_grounding')[0].connectionName : ''
-var bingCustomConnectionName = hasBingCustomConnection ? filter(additionalDependentResources, conn => conn.resource == 'bing_custom_grounding')[0].connectionName : ''
+var storageConnectionName = hasStorageConnection
+  ? filter(additionalDependentResources, conn => conn.resource == 'storage')[0].connectionName
+  : ''
+var acrConnectionName = hasAcrConnection
+  ? filter(additionalDependentResources, conn => conn.resource == 'registry')[0].connectionName
+  : ''
+var searchConnectionName = hasSearchConnection
+  ? filter(additionalDependentResources, conn => conn.resource == 'azure_ai_search')[0].connectionName
+  : ''
+var bingConnectionName = hasBingConnection
+  ? filter(additionalDependentResources, conn => conn.resource == 'bing_grounding')[0].connectionName
+  : ''
+var bingCustomConnectionName = hasBingCustomConnection
+  ? filter(additionalDependentResources, conn => conn.resource == 'bing_custom_grounding')[0].connectionName
+  : ''
 
 // Enable monitoring via Log Analytics and Application Insights
 module logAnalytics '../monitor/loganalytics.bicep' = if (enableMonitoring) {
@@ -96,6 +109,10 @@ resource aiAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   name: aiFoundryProjectName
   parent: aiAccount
+  dependsOn: [
+    aiFoundryAccountCapabilityHost
+    modelDeployments
+  ]
   location: location
   identity: {
     type: 'SystemAssigned'
@@ -137,20 +154,22 @@ resource appInsightConnection 'Microsoft.CognitiveServices/accounts/projects/con
 }
 
 // Create additional connections from ai.yaml configuration
-module aiConnections './connection.bicep' = [for (connection, index) in connections: {
-  name: 'connection-${connection.name}'
-  params: {
-    aiServicesAccountName: aiAccount.name
-    aiProjectName: project.name
-    connectionConfig: {
-      name: connection.name
-      category: connection.category
-      target: connection.target
-      authType: connection.authType
+module aiConnections './connection.bicep' = [
+  for (connection, index) in connections: {
+    name: 'connection-${connection.name}'
+    params: {
+      aiServicesAccountName: aiAccount.name
+      aiProjectName: project.name
+      connectionConfig: {
+        name: connection.name
+        category: connection.category
+        target: connection.target
+        authType: connection.authType
+      }
+      apiKey: '' // API keys should be provided via secure parameters or Key Vault
     }
-    apiKey: '' // API keys should be provided via secure parameters or Key Vault
   }
-}]
+]
 
 // Foundry User (53ca6127-db72-4b80-b1b0-d745d6d5456d) has Microsoft.CognitiveServices/* wildcard
 // data actions, covering the Foundry project API access needed by this lab.
@@ -210,7 +229,6 @@ resource projectCognitiveServicesUserRoleAssignment 'Microsoft.Authorization/rol
     roleDefinitionId: resourceId('Microsoft.Authorization/roleDefinitions', '53ca6127-db72-4b80-b1b0-d745d6d5456d')
   }
 }
-
 
 // All connections are now created directly within their respective resource modules
 // using the centralized ./connection.bicep module
@@ -285,7 +303,6 @@ module azureAiSearch '../search/azure_ai_search.bicep' = if (hasSearchConnection
     location: location
   }
 }
-
 
 // Deploy model deployments on the AI account.
 // Each entry in the `deployments` parameter becomes a real deployment that
@@ -376,7 +393,7 @@ type deploymentsType = {
 type dependentResourcesType = {
   @description('The type of dependent resource to create')
   resource: 'storage' | 'registry' | 'azure_ai_search' | 'bing_grounding' | 'bing_custom_grounding'
-  
+
   @description('The connection name for this resource')
   connectionName: string
 }[]

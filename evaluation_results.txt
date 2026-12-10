@@ -1,0 +1,23 @@
+================================================================================
+ Trail Guide Agent - Evaluation Results
+================================================================================
+
+  Eval ID      : eval_1a2e893ad8054534adb15f7b93a8d9fe
+  Run ID       : evalrun_2f158e691e1e4044a8b102d71a5ec267
+  Duration     : PT8M10.8565616S
+  Total items  : 5
+  Errored items: 0
+  Failed judge calls: 6
+
+Average Scores (1-5 scale, threshold: 3)
+  Intent Resolution: 4.50 (n=4/5)  [INCOMPLETE: expected 5]
+  Relevance        : 5.00 (n=1/5)  [INCOMPLETE: expected 5]
+  Groundedness     : 5.00 (n=4/5)  [INCOMPLETE: expected 5]
+
+Pass Rates (score >= 3)
+  Intent Resolution: 100.0%  [INCOMPLETE: expected 5]
+  Relevance        : 100.0%  [INCOMPLETE: expected 5]
+  Groundedness     : 100.0%  [INCOMPLETE: expected 5]
+
+  VERDICT: INCOMPLETE — judge calls failed (likely 429 rate limit).
+  Scores above are not a valid quality signal. Fix quota, then re-run.

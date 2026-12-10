@@ -13,6 +13,7 @@ Evaluates: Intent Resolution, Relevance, and Groundedness
 import os
 import sys
 import time
+import hashlib
 from pathlib import Path
 from dotenv import load_dotenv
 from azure.identity import DefaultAzureCredential
@@ -30,9 +31,23 @@ from openai.types.evals.create_eval_jsonl_run_data_source_param import (
 load_dotenv()  # reads variables from the .env file in your project root
 
 endpoint              = os.environ.get("AZURE_AI_PROJECT_ENDPOINT")
-model_deployment_name = os.environ.get("MODEL_NAME", "gpt-5.1")
+model_deployment_name = os.environ.get("MODEL_NAME", "gpt-5-mini")
 dataset_name          = "trail-guide-evaluation-dataset"
-dataset_version       = "1"
+
+# Version is derived from the dataset file content so that editing the JSONL
+# always produces a NEW Foundry dataset version. Foundry refuses to overwrite
+# an existing name+version, so a static version string would silently re-use
+# a stale dataset and evaluate the wrong rows.
+DATASET_FILE = Path(__file__).parent.parent.parent / "data" / "trail_guide_evaluation_dataset.jsonl"
+
+def _content_version() -> str:
+    """Return a short content hash of the dataset file (or 'local' if absent)."""
+    if not DATASET_FILE.exists():
+        return "local"
+    digest = hashlib.sha256(DATASET_FILE.read_bytes()).hexdigest()[:8]
+    return f"local-{digest}"
+
+dataset_version       = os.environ.get("DATASET_VERSION") or _content_version()
 
 # The script writes a plain-text summary here when it finishes.
 # This file is committed to the branch so the GitHub Actions workflow
@@ -84,11 +99,7 @@ def upload_dataset() -> str:
     """
     section("Step 1: Uploading evaluation dataset")
 
-    dataset_path = (
-        Path(__file__).parent.parent.parent
-        / "data"
-        / "trail_guide_evaluation_dataset.jsonl"
-    )
+    dataset_path = DATASET_FILE
 
     if not dataset_path.exists():
         raise FileNotFoundError(
@@ -96,7 +107,9 @@ def upload_dataset() -> str:
             "Make sure you are running the script from the repository root."
         )
 
-    print(f"\nDataset: {dataset_path.name}")
+    line_count = sum(1 for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip())
+    print(f"\nDataset: {dataset_path.name} ({line_count} items)")
+    print(f"Version: {dataset_version}")
     print("Uploading...")
 
     try:
@@ -234,7 +247,7 @@ def run_evaluation(eval_object, data_id):
     print(f"\n✓ Evaluation run started")
     print(f"  Run ID: {eval_run.id}")
     print(f"  Status: {eval_run.status}")
-    print(f"\nThis may take 15-60+ minutes for 89 items depending on capacity and quota...")
+    print(f"\nRuntime scales with item count x number of evaluators (3 judges per item).")
     return eval_run
 
 
@@ -309,41 +322,66 @@ def retrieve_and_display_results(eval_object, run):
         )
     )
 
-    # Separate items by status so we can report errors alongside scores
-    errored_items = [
-        item for item in output_items
-        if getattr(item, "status", None) == "error"
-    ]
-    scored_items = [
-        item for item in output_items
-        if getattr(item, "status", None) != "error"
-    ]
+    def _field(obj, *names):
+        """Read the first present key from a dict-like or model-like object."""
+        for name in names:
+            if isinstance(obj, dict):
+                if name in obj:
+                    return obj[name]
+            elif hasattr(obj, name):
+                return getattr(obj, name)
+        return None
 
-    if errored_items:
-        print(f"\n  ⚠ {len(errored_items)} item(s) errored during evaluation.")
-        print(f"    First error: {getattr(errored_items[0], 'error', 'details unavailable')}")
-        print(f"    Open Azure AI Foundry portal > Evaluations to inspect all failed items.")
+    total_items = len(output_items)
 
-    # Collect individual scores grouped by metric name
+    # Errors are reported PER EVALUATOR RESULT, not per item: a failed judge call
+    # comes back as {'metric': ..., 'score': None, 'status': 'error'} while the
+    # enclosing item still reports status == 'completed'. Checking item.status
+    # therefore hides every failed judge call and yields a false green.
     scores: dict[str, list[float]] = {
         "intent_resolution": [],
         "relevance":         [],
         "groundedness":      [],
     }
+    failed_results: list[tuple[int, str]] = []   # (datasource_item_id, metric)
 
-    for item in scored_items:
-        # The Evals API returns one entry per evaluator in item.results, each
-        # carrying 'metric' (or 'name') and a numeric 'score'. Entries may come
-        # back as dicts or as model objects depending on SDK version.
-        for result in (getattr(item, "results", None) or []):
-            if isinstance(result, dict):
-                metric = result.get("metric") or result.get("name")
-                value = result.get("score")
+    for item in output_items:
+        item_id = _field(item, "datasource_item_id", "item_id")
+        for result in (_field(item, "results") or []):
+            metric = _field(result, "metric", "name")
+            value  = _field(result, "score")
+            status = _field(result, "status")
+            if metric not in scores:
+                continue
+            if value is None or status == "error":
+                failed_results.append((item_id, metric))
             else:
-                metric = getattr(result, "metric", None) or getattr(result, "name", None)
-                value = getattr(result, "score", None)
-            if metric in scores and value is not None:
                 scores[metric].append(float(value))
+
+    # Items that carry an item-level error on top of the result-level ones
+    errored_items = [
+        item for item in output_items if _field(item, "status") == "error"
+    ]
+
+    # The run's own rollup is the authority on item-level pass/fail
+    run_counts = getattr(run, "result_counts", None)
+    run_errored = getattr(run_counts, "errored", None) if run_counts else None
+
+    # Any missing judge call means the averages below are computed on a partial
+    # sample and must not be presented as a clean pass.
+    incomplete = bool(failed_results) or bool(errored_items) or (run_errored or 0) > 0
+
+    if failed_results:
+        print(f"\n  ⚠ {len(failed_results)} judge call(s) failed and were NOT scored:")
+        for item_id, metric in failed_results:
+            print(f"      item {item_id}: {metric}")
+    if errored_items:
+        print(f"\n  ⚠ {len(errored_items)} item(s) errored during evaluation.")
+        print(f"    First error: {getattr(errored_items[0], 'error', 'details unavailable')}")
+    if incomplete:
+        print(f"\n  ⚠ INCOMPLETE EVALUATION — averages below cover a partial sample.")
+        print(f"    Usual cause: the judge deployment hit its token rate limit (429).")
+        print(f"    Check quota, then re-run. Do not treat these scores as final.")
 
     # --- Build summary text (printed to console and written to file) ---
     # Everything written to `lines` ends up both on screen and in the file,
@@ -361,9 +399,10 @@ def retrieve_and_display_results(eval_object, run):
         "=" * 80,
         f"\n  Eval ID      : {eval_object.id}",
         f"  Run ID       : {run.id}",
-        f"  Total items  : {len(output_items)}",
+        f"  Duration     : {getattr(run, 'duration', None) or 'n/a'}",
+        f"  Total items  : {total_items}",
         f"  Errored items: {len(errored_items)}",
-        f"  Scored items : {len(scored_items)}",
+        f"  Failed judge calls: {len(failed_results)}",
         "\nAverage Scores (1-5 scale, threshold: 3)",
     ]
 
@@ -372,12 +411,16 @@ def retrieve_and_display_results(eval_object, run):
 
     for key, label in metric_labels.items():
         values = scores[key]
+        suffix = "" if len(values) == total_items else f"  [INCOMPLETE: expected {total_items}]"
         if values:
             any_scores = True
             avg  = sum(values) / len(values)
             rate = sum(1 for v in values if v >= 3) / len(values) * 100
-            lines.append(f"  {label}: {avg:.2f} (n={len(values)})")
-            pass_lines.append(f"  {label}: {rate:.1f}%")
+            lines.append(f"  {label}: {avg:.2f} (n={len(values)}/{total_items}){suffix}")
+            pass_lines.append(f"  {label}: {rate:.1f}%{suffix}")
+        else:
+            lines.append(f"  {label}: no score returned (n=0/{total_items}){suffix}")
+            pass_lines.append(f"  {label}: n/a{suffix}")
 
     if not any_scores:
         # Scores missing — the evaluation may have completed but returned no
@@ -386,6 +429,12 @@ def retrieve_and_display_results(eval_object, run):
         pass_lines.append("  No scores returned.")
 
     lines.extend(pass_lines)
+
+    if incomplete:
+        lines.append("")
+        lines.append("  VERDICT: INCOMPLETE — judge calls failed (likely 429 rate limit).")
+        lines.append("  Scores above are not a valid quality signal. Fix quota, then re-run.")
+
     summary = "\n".join(lines)
 
     print(summary)

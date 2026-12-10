@@ -109,10 +109,7 @@ resource aiAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   name: aiFoundryProjectName
   parent: aiAccount
-  dependsOn: [
-    aiFoundryAccountCapabilityHost
-    modelDeployments
-  ]
+  dependsOn: [modelDeployments]
   location: location
   identity: {
     type: 'SystemAssigned'
@@ -126,6 +123,7 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
 resource aiFoundryAccountCapabilityHost 'Microsoft.CognitiveServices/accounts/capabilityHosts@2025-10-01-preview' = if (enableHostedAgents) {
   name: 'agents'
   parent: aiAccount
+  dependsOn: [project]
   properties: {
     capabilityHostKind: 'Agents'
     // IMPORTANT: this is required to enable hosted agents deployment
